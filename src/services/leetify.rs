@@ -186,21 +186,26 @@ const RANK_TYPE_WINGMAN: u32 = 7;
 const RANK_TYPE_PREMIER: u32 = 11;
 const RANK_TYPE_COMPETITIVE: u32 = 12;
 
-/// CS2 hides a matchmaking rank after roughly a month without playing that
-/// mode (or, for competitive, that map). Leetify keeps reporting the last
-/// known rank, so ranks without a recent match of the same kind are dropped.
-const RANK_EXPIRY_DAYS: i64 = 30;
+/// CS2 hides a Competitive (per-map) or Wingman rank after roughly a month
+/// without playing that mode or map. Leetify keeps reporting the last known
+/// rank, so ranks without a recent match of the same kind are dropped.
+const RANK_EXPIRY: chrono::Duration = chrono::Duration::days(30);
 
-/// Whether a matchmaking rank is still visible in game, judged from the
-/// player's recent matches. When the recent-match window does not reach back
-/// past the expiry cutoff, absence of a matching game proves nothing and the
-/// rank is kept.
+/// Premier ratings expire faster the higher they are. Community-documented
+/// timers run from ~30 days at 1,000–2,199 down to ~8.5 days at 23,300+,
+/// shrinking by about a day per 1,000 rating. Valve does not publish this.
+fn premier_rating_expiry(rating: f32) -> chrono::Duration {
+    let days = (32.0 - f64::from(rating) / 1000.0).clamp(8.46, 30.0);
+    chrono::Duration::seconds((days * 86_400.0) as i64)
+}
+
 fn rank_is_current(
     matches: &[PublicRecentMatch],
     now: DateTime<Utc>,
+    expiry: chrono::Duration,
     is_rank_match: impl Fn(&PublicRecentMatch) -> bool,
 ) -> bool {
-    let cutoff = now - chrono::Duration::days(RANK_EXPIRY_DAYS);
+    let cutoff = now - expiry;
     let dated = || {
         matches
             .iter()
@@ -713,14 +718,15 @@ impl From<PublicProfile> for LeetifyMiniProfile {
 impl LeetifyMiniProfile {
     fn from_profile(profile: PublicProfile, now: DateTime<Utc>) -> Self {
         let recent = &profile.recent_matches;
-        let premier_current = rank_is_current(recent, now, |game| {
-            game.rank_type == Some(RANK_TYPE_PREMIER)
+        let premier = profile.ranks.premier.filter(|&rating| {
+            rank_is_current(recent, now, premier_rating_expiry(rating), |game| {
+                game.rank_type == Some(RANK_TYPE_PREMIER)
+            })
         });
-        let wingman_current = rank_is_current(recent, now, |game| {
+        let wingman_current = rank_is_current(recent, now, RANK_EXPIRY, |game| {
             game.rank_type == Some(RANK_TYPE_WINGMAN)
                 || game.data_source.as_deref() == Some("matchmaking_wingman")
         });
-        let premier = profile.ranks.premier.filter(|_| premier_current);
         let wingman = profile.ranks.wingman.filter(|_| wingman_current);
 
         let mut ranks = Vec::new();
@@ -756,7 +762,7 @@ impl LeetifyMiniProfile {
                 .competitive
                 .into_iter()
                 .filter(|rank| {
-                    rank_is_current(recent, now, |game| {
+                    rank_is_current(recent, now, RANK_EXPIRY, |game| {
                         game.rank_type == Some(RANK_TYPE_COMPETITIVE)
                             && game.map_name.as_deref() == Some(rank.map_name.as_str())
                     })
@@ -2216,14 +2222,25 @@ mod tests {
 
         // Only recent wingman games: the premier history is truncated, so keep.
         let recent_only = [game("2026-12-01T12:00:00Z", RANK_TYPE_WINGMAN)];
-        assert!(rank_is_current(&recent_only, now, is_premier));
-        assert!(rank_is_current(&[], now, is_premier));
+        assert!(rank_is_current(&recent_only, now, RANK_EXPIRY, is_premier));
+        assert!(rank_is_current(&[], now, RANK_EXPIRY, is_premier));
 
         let history = [
             game("2026-12-01T12:00:00Z", RANK_TYPE_WINGMAN),
             game("2026-10-01T12:00:00Z", RANK_TYPE_PREMIER),
         ];
-        assert!(!rank_is_current(&history, now, is_premier));
+        assert!(!rank_is_current(&history, now, RANK_EXPIRY, is_premier));
+    }
+
+    #[test]
+    fn premier_expiry_shrinks_as_rating_grows() {
+        let days = |rating| premier_rating_expiry(rating).num_minutes() as f64 / 1440.0;
+
+        assert_eq!(days(3000.0), 29.0);
+        assert!((days(17300.0) - 14.7).abs() < 0.01);
+        assert_eq!(days(500.0), 30.0);
+        assert!((days(25000.0) - 8.46).abs() < 0.01);
+        assert!(premier_rating_expiry(18050.0) < premier_rating_expiry(17300.0));
     }
 
     #[test]
