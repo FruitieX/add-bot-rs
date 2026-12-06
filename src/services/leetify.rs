@@ -171,6 +171,49 @@ pub struct PublicRating {
 #[serde(rename_all = "snake_case")]
 pub struct PublicRecentMatch {
     pub outcome: MatchResult,
+    #[serde(default)]
+    pub finished_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub data_source: Option<String>,
+    #[serde(default)]
+    pub rank_type: Option<u32>,
+    #[serde(default)]
+    pub map_name: Option<String>,
+}
+
+/// Leetify's `rank_type` values in profile `recent_matches`.
+const RANK_TYPE_WINGMAN: u32 = 7;
+const RANK_TYPE_PREMIER: u32 = 11;
+const RANK_TYPE_COMPETITIVE: u32 = 12;
+
+/// CS2 hides a matchmaking rank after roughly a month without playing that
+/// mode (or, for competitive, that map). Leetify keeps reporting the last
+/// known rank, so ranks without a recent match of the same kind are dropped.
+const RANK_EXPIRY_DAYS: i64 = 30;
+
+/// Whether a matchmaking rank is still visible in game, judged from the
+/// player's recent matches. When the recent-match window does not reach back
+/// past the expiry cutoff, absence of a matching game proves nothing and the
+/// rank is kept.
+fn rank_is_current(
+    matches: &[PublicRecentMatch],
+    now: DateTime<Utc>,
+    is_rank_match: impl Fn(&PublicRecentMatch) -> bool,
+) -> bool {
+    let cutoff = now - chrono::Duration::days(RANK_EXPIRY_DAYS);
+    let dated = || {
+        matches
+            .iter()
+            .filter_map(|game| Some((game, game.finished_at?)))
+    };
+
+    if dated().any(|(game, finished_at)| finished_at >= cutoff && is_rank_match(game)) {
+        return true;
+    }
+    match dated().map(|(_, finished_at)| finished_at).min() {
+        Some(oldest) => oldest >= cutoff,
+        None => true,
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -663,6 +706,23 @@ async fn get_configured_player_games(settings: &Settings) -> HashMap<SteamID, Ve
 
 impl From<PublicProfile> for LeetifyMiniProfile {
     fn from(profile: PublicProfile) -> Self {
+        Self::from_profile(profile, Utc::now())
+    }
+}
+
+impl LeetifyMiniProfile {
+    fn from_profile(profile: PublicProfile, now: DateTime<Utc>) -> Self {
+        let recent = &profile.recent_matches;
+        let premier_current = rank_is_current(recent, now, |game| {
+            game.rank_type == Some(RANK_TYPE_PREMIER)
+        });
+        let wingman_current = rank_is_current(recent, now, |game| {
+            game.rank_type == Some(RANK_TYPE_WINGMAN)
+                || game.data_source.as_deref() == Some("matchmaking_wingman")
+        });
+        let premier = profile.ranks.premier.filter(|_| premier_current);
+        let wingman = profile.ranks.wingman.filter(|_| wingman_current);
+
         let mut ranks = Vec::new();
         let rank = |r#type: &str, data_source: &str, skill_level: Option<f32>| {
             skill_level.map(|skill_level| LeetifyRank {
@@ -672,10 +732,10 @@ impl From<PublicProfile> for LeetifyMiniProfile {
             })
         };
 
-        if let Some(rank) = rank("premier", "matchmaking", profile.ranks.premier) {
+        if let Some(rank) = rank("premier", "matchmaking", premier) {
             ranks.push(rank);
         }
-        if let Some(rank) = rank("wingman", "matchmaking_wingman", profile.ranks.wingman) {
+        if let Some(rank) = rank("wingman", "matchmaking_wingman", wingman) {
             ranks.push(rank);
         }
         if let Some(rank) = rank("faceit", "faceit", profile.ranks.faceit) {
@@ -695,6 +755,12 @@ impl From<PublicProfile> for LeetifyMiniProfile {
                 .ranks
                 .competitive
                 .into_iter()
+                .filter(|rank| {
+                    rank_is_current(recent, now, |game| {
+                        game.rank_type == Some(RANK_TYPE_COMPETITIVE)
+                            && game.map_name.as_deref() == Some(rank.map_name.as_str())
+                    })
+                })
                 .map(|rank| LeetifyRank {
                     r#type: Some(rank.map_name),
                     data_source: Some("matchmaking".to_string()),
@@ -712,7 +778,7 @@ impl From<PublicProfile> for LeetifyMiniProfile {
                 ct_leetify: profile.rating.ct_leetify,
                 opening: profile.rating.opening,
                 t_leetify: profile.rating.t_leetify,
-                skill_level: profile.ranks.premier.map(|rank| rank as u32),
+                skill_level: premier.map(|rank| rank as u32),
             },
             ranks,
             recent_matches: profile
@@ -2078,7 +2144,8 @@ mod tests {
         )
         .expect("public profile fixture should deserialize");
 
-        let mini: LeetifyMiniProfile = profile.into();
+        let now = "2026-01-10T00:00:00Z".parse().unwrap();
+        let mini = LeetifyMiniProfile::from_profile(profile, now);
 
         assert_eq!(mini.ratings.games_played, 2361);
         assert_eq!(mini.ratings.aim, 60.2568);
@@ -2091,6 +2158,72 @@ mod tests {
             Some("matchmaking_wingman")
         );
         assert!(matches!(mini.recent_matches[0].result, MatchResult::Win));
+    }
+
+    #[test]
+    fn expired_matchmaking_ranks_are_dropped() {
+        let profile: PublicProfile = serde_json::from_value(serde_json::json!({
+            "privacy_mode": "public",
+            "total_matches": 500,
+            "ranks": {
+                "leetify": 1, "premier": 15000, "faceit": null, "faceit_elo": null,
+                "wingman": 12, "renown": 9000,
+                "competitive": [
+                    {"map_name": "de_nuke", "rank": 14},
+                    {"map_name": "de_mirage", "rank": 9}
+                ]
+            },
+            "rating": {
+                "aim": 50.0, "positioning": 50.0, "utility": 50.0, "clutch": 0.1,
+                "opening": 0.0, "ct_leetify": 0.0, "t_leetify": 0.0
+            },
+            "recent_matches": [
+                {"outcome": "win", "finished_at": "2026-11-20T20:00:00Z",
+                 "data_source": "matchmaking", "rank_type": 12, "map_name": "de_nuke"},
+                {"outcome": "loss", "finished_at": "2026-10-01T20:00:00Z",
+                 "data_source": "matchmaking", "rank_type": 11, "map_name": "de_mirage"},
+                {"outcome": "loss", "finished_at": "2026-09-01T20:00:00Z",
+                 "data_source": "matchmaking_wingman", "rank_type": 7, "map_name": "de_vertigo"}
+            ]
+        }))
+        .expect("profile fixture should deserialize");
+
+        let now = "2026-12-06T12:00:00Z".parse().unwrap();
+        let mini = LeetifyMiniProfile::from_profile(profile, now);
+        let rank_types = mini
+            .ranks
+            .iter()
+            .filter(|rank| rank.data_source.as_deref() != Some("leetify"))
+            .filter(|rank| rank.data_source.as_deref() != Some("renown"))
+            .map(|rank| rank.r#type.as_deref().unwrap())
+            .collect::<Vec<_>>();
+
+        assert_eq!(rank_types, ["de_nuke"]);
+        assert_eq!(mini.ratings.skill_level, None);
+    }
+
+    #[test]
+    fn ranks_are_kept_when_recent_matches_do_not_reach_the_cutoff() {
+        let game = |finished_at: &str, rank_type| PublicRecentMatch {
+            outcome: MatchResult::Win,
+            finished_at: Some(finished_at.parse().unwrap()),
+            data_source: Some("matchmaking".into()),
+            rank_type: Some(rank_type),
+            map_name: Some("de_nuke".into()),
+        };
+        let now = "2026-12-06T12:00:00Z".parse().unwrap();
+        let is_premier = |game: &PublicRecentMatch| game.rank_type == Some(RANK_TYPE_PREMIER);
+
+        // Only recent wingman games: the premier history is truncated, so keep.
+        let recent_only = [game("2026-12-01T12:00:00Z", RANK_TYPE_WINGMAN)];
+        assert!(rank_is_current(&recent_only, now, is_premier));
+        assert!(rank_is_current(&[], now, is_premier));
+
+        let history = [
+            game("2026-12-01T12:00:00Z", RANK_TYPE_WINGMAN),
+            game("2026-10-01T12:00:00Z", RANK_TYPE_PREMIER),
+        ];
+        assert!(!rank_is_current(&history, now, is_premier));
     }
 
     #[test]
