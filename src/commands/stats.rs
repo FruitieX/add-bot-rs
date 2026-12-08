@@ -63,30 +63,10 @@ fn coverage_footer(
     coverage: &services::leetify::PlayerCoverage,
     included: usize,
     label: &str,
-    omitted_label: &str,
 ) -> String {
     let mut text = format!("{label}: {included}/{}", coverage.total);
-    if !coverage.omitted.is_empty() {
-        text.push_str(&format!(
-            " · {omitted_label}: {}",
-            coverage
-                .omitted
-                .iter()
-                .map(|n| escape_html(n))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        ));
-    }
     if !coverage.unavailable.is_empty() {
-        text.push_str(&format!(
-            "\nUnavailable: {}",
-            coverage
-                .unavailable
-                .iter()
-                .map(|n| escape_html(n))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        ));
+        text.push_str(&format!(" · {} unavailable", coverage.unavailable.len()));
     }
     text
 }
@@ -97,7 +77,7 @@ fn format_hall_of_fame(leaderboard: &services::leetify::HallOfFame, rank_type: &
         return format!(
             "No ranked players for {}.\n{}",
             escape_html(&name),
-            coverage_footer(&leaderboard.coverage, 0, "Ranked", "Unranked")
+            coverage_footer(&leaderboard.coverage, 0, "Ranked")
         );
     }
     let premier = rank_type == "premier";
@@ -135,12 +115,7 @@ fn format_hall_of_fame(leaderboard: &services::leetify::HallOfFame, rank_type: &
     format!(
         "🏆 {} · Top 10\nConfigured players · Leetify\n\n{list}\n\n{summary}\n{}",
         escape_html(&name),
-        coverage_footer(
-            &leaderboard.coverage,
-            leaderboard.entries.len(),
-            "Ranked",
-            "Unranked"
-        )
+        coverage_footer(&leaderboard.coverage, leaderboard.entries.len(), "Ranked")
     )
 }
 
@@ -594,7 +569,7 @@ fn format_stat_leaderboard(
     if leaderboard.entries.is_empty() {
         return format!(
             "No usable {name} ratings.\n{}",
-            coverage_footer(&leaderboard.coverage, 0, "Included", "No usable rating")
+            coverage_footer(&leaderboard.coverage, 0, "Included")
         );
     }
     let list = leaderboard
@@ -617,7 +592,7 @@ fn format_stat_leaderboard(
         stat_icon(stat_type),
         format_stat_value(stat_type, leaderboard.avg),
         format_stat_value(stat_type, leaderboard.median),
-        coverage_footer(&leaderboard.coverage, leaderboard.entries.len(), "Included", "No usable rating")
+        coverage_footer(&leaderboard.coverage, leaderboard.entries.len(), "Included")
     )
 }
 
@@ -644,7 +619,7 @@ fn format_team_flash_leaderboard(leaderboard: &services::leetify::TeamFlashLeade
     if leaderboard.entries.is_empty() {
         return format!(
             "No usable team flash data.\n{}",
-            coverage_footer(&leaderboard.coverage, 0, "Included", "No usable rounds")
+            coverage_footer(&leaderboard.coverage, 0, "Included")
         );
     }
     let list = leaderboard
@@ -664,7 +639,7 @@ fn format_team_flash_leaderboard(leaderboard: &services::leetify::TeamFlashLeade
         })
         .collect::<Vec<_>>()
         .join("\n");
-    format!("💥 Team flashes\nThrown and teammate hits per 100 rounds\nConfigured players · Leetify\n\n{list}\n\nGroup average · {:.0} hits · {:.0} thrown · {:.2} hits/flash\n{}", leaderboard.avg * 100.0, leaderboard.avg_flashbangs_thrown * 100.0, leaderboard.avg_teammates_flashed_per_flash, coverage_footer(&leaderboard.coverage, leaderboard.entries.len(), "Included", "No usable rounds"))
+    format!("💥 Team flashes\nThrown and teammate hits per 100 rounds\nConfigured players · Leetify\n\n{list}\n\nGroup average · {:.0} hits · {:.0} thrown · {:.2} hits/flash\n{}", leaderboard.avg * 100.0, leaderboard.avg_flashbangs_thrown * 100.0, leaderboard.avg_teammates_flashed_per_flash, coverage_footer(&leaderboard.coverage, leaderboard.entries.len(), "Included"))
 }
 
 pub async fn team_flash_leaderboard(settings: &Settings) -> String {
@@ -687,20 +662,22 @@ mod tests {
     }
 
     #[test]
-    fn coverage_footer_names_missing_players_without_calling_them_zero() {
+    fn coverage_footer_counts_players_without_listing_names() {
         let coverage = services::leetify::PlayerCoverage {
             total: 4,
             omitted: vec!["Charlie".into()],
             unavailable: vec!["A&B".into()],
         };
         assert_eq!(
-            coverage_footer(&coverage, 2, "Ranked", "Unranked"),
-            "Ranked: 2/4 · Unranked: Charlie\nUnavailable: A&amp;B"
+            coverage_footer(&coverage, 2, "Ranked"),
+            "Ranked: 2/4 · 1 unavailable"
         );
-        assert_eq!(
-            coverage_footer(&coverage, 0, "Included", "No usable rounds"),
-            "Included: 0/4 · No usable rounds: Charlie\nUnavailable: A&amp;B"
-        );
+        let complete = services::leetify::PlayerCoverage {
+            total: 4,
+            omitted: vec!["Charlie".into()],
+            unavailable: vec![],
+        };
+        assert_eq!(coverage_footer(&complete, 3, "Included"), "Included: 3/4");
     }
 
     #[test]
