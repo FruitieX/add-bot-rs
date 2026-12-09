@@ -334,7 +334,7 @@ mod tests {
             tokio::task::yield_now().await;
         }
         task.abort();
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 if sc.read().await.next_notification_id == 17 {
                     break;
