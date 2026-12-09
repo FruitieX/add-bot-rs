@@ -17,7 +17,7 @@ log = "=0.4.35"
 env_logger = "=0.11.13"
 tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "fs", "time"] }
 color-eyre = "=0.6.5"
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 chrono = { version = "=0.4.45", features = ["serde"] }
 chrono-tz = "=0.10.4"
@@ -48,4 +48,4 @@ plotters-backend = "=0.3.7"
 colorous = "=1.0.16"
 rand = "=0.10.4"
 emojis = "=0.9.1"
-unicode-segmentation = "=1.13.3"
+unicode-segmentation = "=1.14.0"
