@@ -44,8 +44,11 @@ async fn main() -> Result<()> {
         bot.clone(),
     ));
 
+    // As PID 1 in a container SIGTERM has no default action, and teloxide only handles Ctrl-C.
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+
     // Start polling for Telegram messages.
-    teloxide::repl(bot.clone(), move |message: Message, bot: Bot| {
+    let repl = teloxide::repl(bot.clone(), move |message: Message, bot: Bot| {
         let settings = settings.clone();
         let sc = sc.clone();
         let bot_username = bot_username.clone();
@@ -80,8 +83,11 @@ async fn main() -> Result<()> {
 
             Ok(())
         }
-    })
-    .await;
+    });
+    tokio::select! {
+        _ = repl => {}
+        _ = sigterm.recv() => log::info!("SIGTERM received, exiting"),
+    }
 
     Ok(())
 }
