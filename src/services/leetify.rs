@@ -1612,26 +1612,16 @@ pub async fn team_flash_leaderboard(settings: &Settings) -> Result<TeamFlashLead
                                     rounds + game.rounds_count.unwrap_or_default(),
                                 )
                             });
-                    let rates = (rounds > 0).then(|| {
-                        (
-                            thrown as f32 / rounds as f32,
-                            flashes as f32 / rounds as f32,
-                            if thrown > 0 {
-                                flashes as f32 / thrown as f32
-                            } else {
-                                0.0
-                            },
-                        )
-                    });
-
-                    let Some((
-                        flashbangs_thrown_per_round,
-                        teammates_flashed_per_round,
-                        teammates_flashed_per_flash,
-                    )) = rates
-                    else {
+                    if rounds == 0 {
                         eprintln!("Failed to find flashbang rates for player {username}");
                         return Ok(None);
+                    }
+                    let flashbangs_thrown_per_round = thrown as f32 / rounds as f32;
+                    let teammates_flashed_per_round = flashes as f32 / rounds as f32;
+                    let teammates_flashed_per_flash = if thrown > 0 {
+                        flashes as f32 / thrown as f32
+                    } else {
+                        0.0
                     };
 
                     Ok(Some(TeamFlashEntry {
